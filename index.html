@@ -1,0 +1,494 @@
+
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: transparent; }
+  #game-wrap {
+    width: 100%;
+    max-width: 680px;
+    font-family: var(--font-sans);
+    color: var(--color-text-primary);
+  }
+  #canvas-wrap {
+    position: relative;
+    width: 100%;
+    border-radius: var(--border-radius-lg);
+    overflow: hidden;
+    border: 0.5px solid var(--color-border-tertiary);
+    background: #0a0a1a;
+  }
+  canvas { display: block; width: 100%; }
+  #hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    background: rgba(10,10,26,0.95);
+    border-top: 0.5px solid rgba(255,255,255,0.08);
+  }
+  .hud-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .hud-label { font-size: 10px; color: rgba(255,255,255,0.4); letter-spacing: 0.08em; text-transform: uppercase; }
+  .hud-val { font-size: 18px; font-weight: 500; color: #fff; }
+  #lives-wrap { display: flex; gap: 5px; }
+  .life-dot { width: 10px; height: 10px; border-radius: 50%; background: #7c6cf0; }
+  .life-dot.dead { background: rgba(255,255,255,0.15); }
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 12px;
+    background: rgba(10,10,26,0.88);
+    border-radius: var(--border-radius-lg);
+  }
+  #overlay h2 { font-size: 22px; font-weight: 500; color: #fff; }
+  #overlay p { font-size: 14px; color: rgba(255,255,255,0.55); text-align: center; max-width: 260px; line-height: 1.6; }
+  #overlay .score-big { font-size: 36px; font-weight: 500; color: #7c6cf0; }
+  #start-btn {
+    margin-top: 4px;
+    padding: 10px 32px;
+    background: #7c6cf0;
+    color: #fff;
+    border: none;
+    border-radius: var(--border-radius-md);
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: var(--font-sans);
+  }
+  #start-btn:hover { background: #6a5cd8; }
+  #controls-hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: rgba(255,255,255,0.35);
+    text-align: center;
+  }
+  #combo-flash {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    font-size: 13px; font-weight: 500;
+    color: #ffd166;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    white-space: nowrap;
+  }
+</style>
+
+<div id="game-wrap">
+  <div id="canvas-wrap">
+    <canvas id="gc" height="280"></canvas>
+    <div id="combo-flash"></div>
+    <div id="overlay">
+      <h2>Sound Wave Surfer</h2>
+      <p>파형 위를 타며 장애물을 피하세요.<br>리듬에 맞춰 점프하면 콤보 보너스!</p>
+      <button id="start-btn">시작하기</button>
+      <div id="controls-hint">스페이스 / 클릭 / 탭으로 점프</div>
+    </div>
+  </div>
+  <div id="hud">
+    <div class="hud-item">
+      <span class="hud-label">점수</span>
+      <span class="hud-val" id="score-el">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">콤보</span>
+      <span class="hud-val" id="combo-el">x1</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">최고</span>
+      <span class="hud-val" id="best-el">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">생명</span>
+      <div id="lives-wrap">
+        <div class="life-dot" id="l0"></div>
+        <div class="life-dot" id="l1"></div>
+        <div class="life-dot" id="l2"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gc');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('start-btn');
+const scoreEl = document.getElementById('score-el');
+const comboEl = document.getElementById('combo-el');
+const bestEl = document.getElementById('best-el');
+const comboFlash = document.getElementById('combo-flash');
+
+let W = 680, H = 280;
+canvas.width = W; canvas.height = H;
+
+let state = 'idle';
+let score = 0, best = 0, combo = 1, lives = 3;
+let raf;
+
+const GROUND_Y = H - 60;
+const SURF_W = 36, SURF_H = 20;
+
+let surfer, wave, obstacles, particles, beatTimer, speed, frameCount, lastObstacleX, invincible, flashTimer;
+
+function initGame() {
+  score = 0; combo = 1; lives = 3;
+  speed = 2.5; frameCount = 0; lastObstacleX = W + 200; invincible = 0; flashTimer = 0;
+  updateHUD();
+
+  surfer = {
+    x: 100, y: GROUND_Y,
+    vy: 0, onGround: true,
+    jumpCount: 0, maxJumps: 2,
+    glowT: 0
+  };
+
+  wave = { phase: 0, amp: 22, freq: 0.022, speed: 0.035 };
+
+  obstacles = [];
+  particles = [];
+  beatTimer = 0;
+
+  for (let i = 0; i < 3; i++) spawnObstacle(W + 300 + i * 320);
+}
+
+function getWaveY(x, phase) {
+  return GROUND_Y + Math.sin(x * wave.freq + phase) * wave.amp;
+}
+
+function spawnObstacle(x) {
+  const types = ['spike', 'block', 'gap'];
+  const type = types[Math.floor(Math.random() * types.length)];
+  obstacles.push({ x, type, passed: false });
+  lastObstacleX = x;
+}
+
+function jump() {
+  if (state !== 'playing') return;
+  if (surfer.jumpCount < surfer.maxJumps) {
+    surfer.vy = -10.5;
+    surfer.onGround = false;
+    surfer.jumpCount++;
+    surfer.glowT = 1;
+    spawnJumpParticles();
+  }
+}
+
+function spawnJumpParticles() {
+  for (let i = 0; i < 8; i++) {
+    const angle = -Math.PI/2 + (Math.random()-0.5)*1.2;
+    const spd = 2 + Math.random() * 3;
+    particles.push({
+      x: surfer.x, y: surfer.y + SURF_H/2,
+      vx: Math.cos(angle)*spd, vy: Math.sin(angle)*spd,
+      life: 1, color: ['#7c6cf0','#a89df7','#ffd166'][Math.floor(Math.random()*3)]
+    });
+  }
+}
+
+function spawnHitParticles(x, y) {
+  for (let i = 0; i < 14; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const spd = 1.5 + Math.random() * 4;
+    particles.push({ x, y, vx: Math.cos(angle)*spd, vy: Math.sin(angle)*spd, life: 1, color: '#e24b4a' });
+  }
+}
+
+function updateHUD() {
+  scoreEl.textContent = score;
+  comboEl.textContent = 'x' + combo;
+  bestEl.textContent = best;
+  for (let i = 0; i < 3; i++) {
+    document.getElementById('l' + i).className = 'life-dot' + (i < lives ? '' : ' dead');
+  }
+}
+
+function showComboFlash(text) {
+  comboFlash.textContent = text;
+  comboFlash.style.opacity = '1';
+  setTimeout(() => { comboFlash.style.opacity = '0'; }, 700);
+}
+
+function update() {
+  frameCount++;
+  speed = 2.5 + Math.min(score * 0.0018, 5);
+  wave.phase += wave.speed * (speed / 2.5);
+  beatTimer++;
+
+  // surfer physics
+  const targetWaveY = getWaveY(surfer.x, wave.phase);
+  if (!surfer.onGround) {
+    surfer.vy += 0.52;
+    surfer.y += surfer.vy;
+    if (surfer.y >= targetWaveY) {
+      surfer.y = targetWaveY;
+      surfer.vy = 0;
+      surfer.onGround = true;
+      surfer.jumpCount = 0;
+
+      // beat landing bonus
+      const beatPhase = (beatTimer % 38) / 38;
+      if (beatPhase < 0.18 || beatPhase > 0.82) {
+        combo = Math.min(combo + 1, 8);
+        showComboFlash('리듬 점프! +' + (10 * combo));
+        score += 10 * combo;
+        surfer.glowT = 1;
+      }
+    }
+  } else {
+    surfer.y = targetWaveY;
+  }
+  if (surfer.glowT > 0) surfer.glowT -= 0.04;
+
+  // score tick
+  if (frameCount % 6 === 0) { score += combo; updateHUD(); }
+
+  // obstacles
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const ob = obstacles[i];
+    ob.x -= speed;
+
+    if (!ob.passed && ob.x + 30 < surfer.x) {
+      ob.passed = true;
+      combo = Math.min(combo + 1, 8);
+      score += 20 * combo;
+      showComboFlash('클리어! +' + (20 * combo));
+      updateHUD();
+    }
+
+    // collision
+    if (invincible <= 0) {
+      const sx = surfer.x - SURF_W/2, sy = surfer.y;
+      const hit = checkCollision(ob, sx, sy);
+      if (hit) {
+        spawnHitParticles(surfer.x, surfer.y);
+        lives--;
+        combo = 1;
+        invincible = 90;
+        flashTimer = 90;
+        if (lives <= 0) { endGame(); return; }
+        updateHUD();
+      }
+    }
+
+    if (ob.x < -60) obstacles.splice(i, 1);
+  }
+
+  if (invincible > 0) invincible--;
+  if (flashTimer > 0) flashTimer--;
+
+  // spawn
+  const minGap = Math.max(220, 380 - score * 0.15);
+  if (obstacles.length < 4 && lastObstacleX < W + minGap) {
+    spawnObstacle(lastObstacleX + minGap + Math.random() * 120);
+  }
+
+  // particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.18;
+    p.life -= 0.04;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function checkCollision(ob, sx, sy) {
+  if (ob.type === 'spike') {
+    const cx = ob.x + 15, cy = GROUND_Y - 2;
+    const pr = 14;
+    return Math.abs(sx + SURF_W/2 - cx) < pr && Math.abs(sy - cy) < pr + 10;
+  }
+  if (ob.type === 'block') {
+    return sx < ob.x + 22 && sx + SURF_W > ob.x && sy > GROUND_Y - 34 && sy < GROUND_Y + 10;
+  }
+  return false;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // bg gradient
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#080818');
+  bg.addColorStop(1, '#12103a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // stars
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  for (let i = 0; i < 40; i++) {
+    const sx = ((i * 173 + frameCount * 0.3) % W);
+    const sy = (i * 57) % (GROUND_Y - 30);
+    const r = (i % 3 === 0) ? 1.2 : 0.6;
+    ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI*2); ctx.fill();
+  }
+
+  // wave glow
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let x = 0; x <= W; x += 4) {
+    ctx.lineTo(x, getWaveY(x, wave.phase));
+  }
+  ctx.lineTo(W, H); ctx.closePath();
+  const waveGrad = ctx.createLinearGradient(0, GROUND_Y - wave.amp, 0, H);
+  waveGrad.addColorStop(0, 'rgba(124,108,240,0.35)');
+  waveGrad.addColorStop(0.4, 'rgba(60,40,180,0.18)');
+  waveGrad.addColorStop(1, 'rgba(10,10,26,0)');
+  ctx.fillStyle = waveGrad;
+  ctx.fill();
+
+  // wave line
+  ctx.beginPath();
+  ctx.moveTo(0, getWaveY(0, wave.phase));
+  for (let x = 1; x <= W; x += 3) {
+    ctx.lineTo(x, getWaveY(x, wave.phase));
+  }
+  ctx.strokeStyle = '#7c6cf0';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = '#7c6cf0';
+  ctx.shadowBlur = 10;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // secondary wave
+  ctx.beginPath();
+  ctx.moveTo(0, getWaveY(0, wave.phase * 0.7 + 1));
+  for (let x = 1; x <= W; x += 4) {
+    ctx.lineTo(x, getWaveY(x, wave.phase * 0.7 + 1) + 14);
+  }
+  ctx.strokeStyle = 'rgba(168,157,247,0.18)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // particles
+  for (const p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 3 * p.life, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // obstacles
+  for (const ob of obstacles) {
+    drawObstacle(ob);
+  }
+
+  // surfer
+  if (invincible <= 0 || Math.floor(invincible / 5) % 2 === 0) {
+    drawSurfer();
+  }
+}
+
+function drawObstacle(ob) {
+  ctx.save();
+  if (ob.type === 'spike') {
+    const x = ob.x, y = getWaveY(x, wave.phase);
+    ctx.fillStyle = '#e24b4a';
+    ctx.shadowColor = '#e24b4a';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 15, y - 32);
+    ctx.lineTo(x + 30, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f09595';
+    ctx.beginPath();
+    ctx.moveTo(x + 5, y);
+    ctx.lineTo(x + 15, y - 20);
+    ctx.lineTo(x + 25, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  } else if (ob.type === 'block') {
+    const x = ob.x, y = getWaveY(x, wave.phase);
+    ctx.fillStyle = '#ba7517';
+    ctx.shadowColor = '#ef9f27';
+    ctx.shadowBlur = 6;
+    ctx.fillRect(x, y - 28, 30, 28);
+    ctx.fillStyle = '#fac775';
+    ctx.fillRect(x + 3, y - 25, 24, 8);
+    ctx.shadowBlur = 0;
+  }
+  ctx.restore();
+}
+
+function drawSurfer() {
+  const x = surfer.x, y = surfer.y;
+  ctx.save();
+
+  const glow = Math.max(0, surfer.glowT);
+  if (glow > 0) {
+    ctx.shadowColor = '#a89df7';
+    ctx.shadowBlur = 18 * glow;
+  }
+
+  // board
+  ctx.fillStyle = '#a89df7';
+  ctx.beginPath();
+  ctx.ellipse(x, y + SURF_H * 0.6, SURF_W/2 + 2, 5, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // body
+  ctx.fillStyle = '#7c6cf0';
+  ctx.beginPath();
+  ctx.ellipse(x, y + 4, SURF_W/2, SURF_H/2, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // head
+  ctx.fillStyle = '#fac775';
+  ctx.beginPath();
+  ctx.arc(x + 6, y - 6, 7, 0, Math.PI*2);
+  ctx.fill();
+
+  // eyes
+  ctx.fillStyle = '#0a0a1a';
+  ctx.beginPath(); ctx.arc(x + 9, y - 7, 1.5, 0, Math.PI*2); ctx.fill();
+
+  // arm up
+  ctx.strokeStyle = '#fac775';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + 3, y + 2);
+  ctx.lineTo(x + 14, y - 14);
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  draw();
+  raf = requestAnimationFrame(loop);
+}
+
+function startGame() {
+  initGame();
+  state = 'playing';
+  overlay.style.display = 'none';
+  if (raf) cancelAnimationFrame(raf);
+  loop();
+}
+
+function endGame() {
+  state = 'dead';
+  cancelAnimationFrame(raf);
+  if (score > best) best = score;
+  updateHUD();
+  overlay.innerHTML = `
+    <h2>게임 오버</h2>
+    <div class="score-big">${score}점</div>
+    <p>최고 기록: ${best}점<br>${combo > 2 ? '콤보 ' + combo + 'x 달성!' : '다시 도전해보세요!'}</p>
+    <button id="start-btn" onclick="startGame()">다시 시작</button>
+  `;
+  overlay.style.display = 'flex';
+}
+
+startBtn.addEventListener('click', startGame);
+document.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); jump(); } });
+canvas.addEventListener('click', jump);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); jump(); });
+</script>
